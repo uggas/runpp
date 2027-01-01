@@ -646,13 +646,21 @@ impl eframe::App for RunppApp {
                     self.dialogs.available_update = Some(info);
                     if was_silent {
                         self.status_info =
-                            Some(format!(r#"{msg} — open Options -> General to install"#));
+                            Some(format!(r#"{msg} — click here to install & restart"#));
                     }
                 }
                 UpdateEvent::Installed => {
                     self.quit_app();
                 }
                 UpdateEvent::Error(err) => {
+                    if self
+                        .status_info
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with(r#"Downloading "#))
+                    {
+                        self.status_info = None;
+                        self.status_error = Some(err.clone());
+                    }
                     self.dialogs.update_status = Some(err);
                 }
             }
@@ -1323,7 +1331,34 @@ impl eframe::App for RunppApp {
                         if let Some(err) = &self.status_error {
                             ui.colored_label(egui::Color32::LIGHT_RED, err);
                         } else if let Some(info) = &self.status_info {
-                            ui.colored_label(hl_color, info);
+                            let is_update_banner = self.dialogs.available_update.is_some()
+                                && info.starts_with(r#"Update available:"#);
+                            if is_update_banner {
+                                let resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(info).color(hl_color).underline(),
+                                        )
+                                        .sense(egui::Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if resp.clicked() && !self.dialogs.update_installing {
+                                    if let Some(rel) = self.dialogs.available_update.clone() {
+                                        self.dialogs.update_installing = true;
+                                        self.dialogs.update_status = None;
+                                        self.status_info = Some(format!(
+                                            r#"Downloading {} & restarting..."#,
+                                            rel.tag_name
+                                        ));
+                                        crate::updater::spawn_update_install(
+                                            rel,
+                                            self.update_tx.clone(),
+                                        );
+                                    }
+                                }
+                            } else {
+                                ui.colored_label(hl_color, info);
+                            }
                         }
                     }
                 });
