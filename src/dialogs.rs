@@ -61,6 +61,10 @@ pub struct DialogState {
     pub fitted_dialogs: DialogKeySet,
     pub browse_rx: BrowseReceiver,
     pub new_exclude_buf: String,
+    pub update_checking: bool,
+    pub update_installing: bool,
+    pub available_update: Option<crate::updater::ReleaseInfo>,
+    pub update_status: OptionalText,
 }
 
 impl Default for DialogState {
@@ -84,6 +88,10 @@ impl Default for DialogState {
             fitted_dialogs: HashSet::new(),
             browse_rx: None,
             new_exclude_buf: String::new(),
+            update_checking: false,
+            update_installing: false,
+            available_update: None,
+            update_status: None,
         }
     }
 }
@@ -704,6 +712,8 @@ fn color_row(
     ui.weak(format!("#{r:02X}{g:02X}{b:02X}"));
     ui.end_row();
 }
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_options_ui(
     ui: &mut egui::Ui,
     settings: &mut AppSettings,
@@ -713,6 +723,8 @@ pub fn render_options_ui(
     needs_hotkey_reload: &mut bool,
     needs_reindex: &mut bool,
     needs_file_reindex: &mut bool,
+    trigger_update_check: &mut bool,
+    trigger_update_install: &mut bool,
     indexed_file_count: usize,
     is_file_indexing: bool,
 ) {
@@ -841,6 +853,35 @@ pub fn render_options_ui(
                         &mut settings.start_with_windows,
                         r#"Start Run++ automatically when Windows starts"#,
                     );
+                    ui.checkbox(
+                        &mut settings.auto_check_updates,
+                        r#"Automatically check for updates on startup"#,
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let busy = dialogs.update_checking || dialogs.update_installing;
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(r#"Check for Updates"#))
+                            .clicked()
+                        {
+                            *trigger_update_check = true;
+                        }
+                        if let Some(ref rel) = dialogs.available_update {
+                            let label = format!(r#"Install {} & Restart"#, rel.tag_name);
+                            if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                                *trigger_update_install = true;
+                            }
+                        }
+                        if dialogs.update_checking {
+                            ui.weak(r#"Checking..."#);
+                        } else if dialogs.update_installing {
+                            ui.weak(r#"Downloading update..."#);
+                        } else if let Some(ref status) = dialogs.update_status {
+                            ui.weak(status);
+                        } else {
+                            ui.weak(format!(r#"v{}"#, crate::updater::CURRENT_VERSION));
+                        }
+                    });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label("Max suggestions:");
@@ -1248,7 +1289,8 @@ pub fn render_options_ui(
                         return;
                     }
                 }
-                if let Err(msg) = crate::models::set_start_with_windows(settings.start_with_windows) {
+                if let Err(msg) = crate::models::set_start_with_windows(settings.start_with_windows)
+                {
                     dialogs.options_tab = OptionsTab::General;
                     dialogs.options_error = Some(msg);
                     return;

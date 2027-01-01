@@ -6,6 +6,7 @@ mod file_indexer;
 mod indexer;
 mod models;
 mod runner;
+mod updater;
 
 use app::RunppApp;
 use eframe::egui;
@@ -61,6 +62,7 @@ pub fn create_icon_rgba() -> (Vec<u8>, u32, u32) {
 }
 
 fn main() -> eframe::Result<()> {
+    updater::cleanup_old_binary();
     let initial_cfg = models::load_config();
 
     let hotkey_manager = GlobalHotKeyManager::new().expect("Failed to init hotkey manager");
@@ -76,8 +78,9 @@ fn main() -> eframe::Result<()> {
     let show_item = MenuItem::new("Show Run++", true, None);
     let new_cmd_item = MenuItem::new("New Command... (Ctrl+N)", true, None);
     let edit_cmds_item = MenuItem::new("Edit Commands... (Ctrl+E)", true, None);
-    let options_item = MenuItem::new("Options... (Ctrl+O)", true, None);
-    let exit_item = MenuItem::new("Exit", true, None);
+    let options_item = MenuItem::new(r#"Options... (Ctrl+O)"#, true, None);
+    let update_item = MenuItem::new(r#"Check for Updates..."#, true, None);
+    let exit_item = MenuItem::new(r#"Exit"#, true, None);
 
     let _ = tray_menu.append(&show_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
@@ -85,6 +88,7 @@ fn main() -> eframe::Result<()> {
     let _ = tray_menu.append(&edit_cmds_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&options_item);
+    let _ = tray_menu.append(&update_item);
     let _ = tray_menu.append(&PredefinedMenuItem::separator());
     let _ = tray_menu.append(&exit_item);
 
@@ -150,6 +154,7 @@ fn main() -> eframe::Result<()> {
                 new_cmd_item.id().clone(),
                 edit_cmds_item.id().clone(),
                 options_item.id().clone(),
+                update_item.id().clone(),
                 exit_item.id().clone(),
             )))
         }),

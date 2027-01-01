@@ -49,6 +49,8 @@ pub type CommandHotkeyList = Vec<(HotKey, String)>;
 pub type ScoredItemVec = Vec<(i64, IndexedItem)>;
 pub type CharVec = Vec<char>;
 pub type SearchCacheKey = Option<(SearchMode, String)>;
+pub type UpdateEventRx = Receiver<crate::updater::UpdateEvent>;
+pub type UpdateEventTx = Sender<crate::updater::UpdateEvent>;
 
 pub struct RunppApp {
     pub input_text: String,
@@ -85,6 +87,10 @@ pub struct RunppApp {
     pub menu_edit_cmds_id: MenuId,
     pub menu_options_id: MenuId,
     pub menu_exit_id: MenuId,
+    pub menu_update_id: MenuId,
+    pub update_tx: UpdateEventTx,
+    pub update_rx: UpdateEventRx,
+    pub silent_update_check: bool,
     pub prompt_visible: bool,
     pub root_visible: bool,
     pub needs_focus: bool,
@@ -116,6 +122,7 @@ impl RunppApp {
         menu_new_cmd_id: MenuId,
         menu_edit_cmds_id: MenuId,
         menu_options_id: MenuId,
+        menu_update_id: MenuId,
         menu_exit_id: MenuId,
     ) -> Self {
         let commands = load_commands();
@@ -181,6 +188,13 @@ impl RunppApp {
                 }
             }
         });
+
+        let (update_tx, update_rx) = mpsc::channel();
+        let silent_update_check = cfg.settings.auto_check_updates;
+        if silent_update_check {
+            crate::updater::spawn_update_check(update_tx.clone());
+        }
+
         Self {
             input_text: String::new(),
             search_mode: SearchMode::Commands,
@@ -215,6 +229,10 @@ impl RunppApp {
             menu_new_cmd_id,
             menu_edit_cmds_id,
             menu_options_id,
+            menu_update_id,
+            update_tx,
+            update_rx,
+            silent_update_check,
             menu_exit_id,
             prompt_visible: true,
             root_visible: true,
@@ -612,6 +630,34 @@ impl eframe::App for RunppApp {
             }
         }
 
+        while let Ok(ev) = self.update_rx.try_recv() {
+            use crate::updater::UpdateEvent;
+            self.dialogs.update_checking = false;
+            self.dialogs.update_installing = false;
+            let was_silent = std::mem::replace(&mut self.silent_update_check, false);
+            match ev {
+                UpdateEvent::UpToDate(ver) => {
+                    self.dialogs.available_update = None;
+                    self.dialogs.update_status = Some(format!(r#"Up to date (v{ver})"#));
+                }
+                UpdateEvent::Available(info) => {
+                    let msg = format!(r#"Update available: {}"#, info.tag_name);
+                    self.dialogs.update_status = Some(msg.clone());
+                    self.dialogs.available_update = Some(info);
+                    if was_silent {
+                        self.status_info =
+                            Some(format!(r#"{msg} — open Options -> General to install"#));
+                    }
+                }
+                UpdateEvent::Installed => {
+                    self.quit_app();
+                }
+                UpdateEvent::Error(err) => {
+                    self.dialogs.update_status = Some(err);
+                }
+            }
+        }
+
         let should_pause =
             self.dialogs.recording_hotkey.is_some() || self.dialogs.recording_cmd_hotkey;
         if should_pause && !self.hotkeys_paused {
@@ -687,6 +733,21 @@ impl eframe::App for RunppApp {
                     self.settings.show_hotkey.clone(),
                     self.settings.exit_hotkey.clone(),
                 );
+            } else if event.id == self.menu_update_id {
+                self.dialogs.options_tab = crate::dialogs::OptionsTab::General;
+                self.dialogs.initialized_dialogs.remove(r#"options"#);
+                self.dialogs.fitted_dialogs.remove(r#"options"#);
+                self.dialogs.show_options = true;
+                self.dialogs.original_hotkeys = (
+                    self.settings.show_hotkey.clone(),
+                    self.settings.exit_hotkey.clone(),
+                );
+                if !self.dialogs.update_checking && !self.dialogs.update_installing {
+                    self.silent_update_check = false;
+                    self.dialogs.update_checking = true;
+                    self.dialogs.update_status = None;
+                    crate::updater::spawn_update_check(self.update_tx.clone());
+                }
             } else if event.id == self.menu_exit_id {
                 self.quit_app();
             }
@@ -808,30 +869,41 @@ impl eframe::App for RunppApp {
                     self.file_index.len()
                 };
                 ui.add_enabled_ui(!child_open, |ui| {
-                    render_options_ui(
-                        ui,
-                        &mut self.settings,
-                        &mut self.appearance,
-                        &mut self.dialogs,
-                        &mut self.needs_reposition,
-                        &mut self.needs_hotkey_reload,
-                        &mut self.needs_reindex,
-                        &mut self.needs_file_reindex,
-                        indexed_file_count,
-                        is_file_indexing,
-                    );
+                    let mut trigger_update_check = false;
+                    let mut trigger_update_install = false;
+                    ui.add_enabled_ui(!child_open, |ui| {
+                        render_options_ui(
+                            ui,
+                            &mut self.settings,
+                            &mut self.appearance,
+                            &mut self.dialogs,
+                            &mut self.needs_reposition,
+                            &mut self.needs_hotkey_reload,
+                            &mut self.needs_reindex,
+                            &mut self.needs_file_reindex,
+                            &mut trigger_update_check,
+                            &mut trigger_update_install,
+                            indexed_file_count,
+                            is_file_indexing,
+                        );
+                    });
+                    if trigger_update_check
+                        && !self.dialogs.update_checking
+                        && !self.dialogs.update_installing
+                    {
+                        self.silent_update_check = false;
+                        self.dialogs.update_checking = true;
+                        self.dialogs.update_status = None;
+                        crate::updater::spawn_update_check(self.update_tx.clone());
+                    }
+                    if trigger_update_install && !self.dialogs.update_installing {
+                        if let Some(info) = self.dialogs.available_update.clone() {
+                            self.dialogs.update_installing = true;
+                            self.dialogs.update_status = None;
+                            crate::updater::spawn_update_install(info, self.update_tx.clone());
+                        }
+                    }
                 });
-                // ui.add_enabled_ui(!child_open, |ui| {
-                //     render_options_ui(
-                //         ui,
-                //         &mut self.settings,
-                //         &mut self.appearance,
-                //         &mut self.dialogs,
-                //         &mut self.needs_reposition,
-                //         &mut self.needs_hotkey_reload,
-                //         &mut self.needs_reindex,
-                //     );
-                // });
                 if child_open && vp_ctx.input(|i| i.pointer.any_click()) {
                     ctx.send_viewport_cmd_to(color_vp_id, egui::ViewportCommand::Focus);
                 }
